@@ -96,10 +96,12 @@ describe("Netcatty LevelDB sync & restoration", () => {
       const res1 = syncNetcattyLevelDb({
         userDataDir: tmp,
         agentState: state1,
+        effort: "max",
         bridgePort: 3428,
         skipLockCheck: true,
       });
       expect(res1.status).toBe("synced");
+      expect(res1.effort).toBe("max");
 
       const ls1 = extractOriginLocalStorage(readLevelDbSnapshot(dbDir), NETCATTY_ORIGIN);
       expect(ls1.get("netcatty_hosts_v1")).toBe('[{"id":"h1","label":"prod-server"}]');
@@ -117,9 +119,10 @@ describe("Netcatty LevelDB sync & restoration", () => {
       expect(magpieProv.openaiApi).toBe("chat");
       expect(magpieProv.defaultModel).toBe("anthropic/claude-sonnet-4-6");
       expect(magpieProv.contextWindow).toBe(200000);
-      expect(magpieProv.advancedParams).toBeUndefined();
+      expect(magpieProv.iconDataUrl).toContain("data:image/svg+xml");
+      expect(magpieProv.advancedParams).toEqual({ reasoningEffort: "max" });
 
-      // 其他外部 agent 配置保留，catty 已切换至 magpie，thinking chip 已清掉交由 Magpie effort 接管
+      // 其他外部 agent 配置保留，catty 已切换至 magpie，且同步显示 Magpie 的 effort
       expect(JSON.parse(ls1.get(STORAGE_KEYS.AGENT_PROVIDER_MAP))).toEqual({
         catty: MAGPIE_PROVIDER_ID,
         claude: "user-anthropic",
@@ -128,12 +131,13 @@ describe("Netcatty LevelDB sync & restoration", () => {
         catty: "anthropic/claude-sonnet-4-6",
         claude: "claude-sonnet-4-6",
       });
-      expect(JSON.parse(ls1.get(STORAGE_KEYS.AGENT_THINKING_MAP))).toEqual({});
+      expect(JSON.parse(ls1.get(STORAGE_KEYS.AGENT_THINKING_MAP))).toEqual({ catty: "max" });
 
-      // 2. 幂等校验：再次用相同状态同步应返回 noop
+      // 2. 幂等校验：再次用相同状态与相同 effort 同步应返回 noop
       const resNoop = syncNetcattyLevelDb({
         userDataDir: tmp,
         agentState: state1,
+        effort: "max",
         bridgePort: 3428,
         skipLockCheck: true,
       });
@@ -284,20 +288,48 @@ describe("Local hot-swap bridge server", () => {
     }
   });
 
-  test("rewriteGatewayRequestBody respects followMagpieModel=false for known Magpie models", () => {
+  test("rewriteGatewayRequestBody honors explicit in-Netcatty model picks while hot-swapping synced defaults", () => {
     const state = {
       model: "openai/gpt-5.4",
-      models: [{ id: "openai/gpt-5.4" }, { id: "anthropic/claude-opus-4-6" }],
+      models: [
+        { id: "openai/gpt-5.4" },
+        { id: "anthropic/claude-opus-4-6" },
+        { id: "deepseek/deepseek-v4" },
+      ],
     };
-    const out = JSON.parse(
+
+    // 场景 1：Netcatty 发来的仍是上次同步进 LevelDB 的旧模型，但 Magpie 已热切到 gpt-5.4 -> 自动热切为 gpt-5.4
+    const hotSwapped = JSON.parse(
+      rewriteGatewayRequestBody(
+        JSON.stringify({ model: "deepseek/deepseek-v4" }),
+        "/v1/chat/completions",
+        state,
+        { followMagpieModel: true, lastSyncedModel: "deepseek/deepseek-v4" },
+      ),
+    );
+    expect(hotSwapped.model).toBe("openai/gpt-5.4");
+
+    // 场景 2：用户在 Netcatty 的模型下拉框里主动点了另一个 Magpie 模型 -> 尊重用户的当次选择
+    const userPicked = JSON.parse(
       rewriteGatewayRequestBody(
         JSON.stringify({ model: "anthropic/claude-opus-4-6", reasoning_effort: "high" }),
         "/v1/chat/completions",
         state,
-        { followMagpieModel: false, followMagpieEffort: false },
+        { followMagpieModel: true, followMagpieEffort: false, lastSyncedModel: "deepseek/deepseek-v4" },
       ),
     );
-    expect(out.model).toBe("anthropic/claude-opus-4-6");
-    expect(out.reasoning_effort).toBe("high");
+    expect(userPicked.model).toBe("anthropic/claude-opus-4-6");
+    expect(userPicked.reasoning_effort).toBe("high");
+
+    // 场景 3：strict 模式强制统一走 Magpie 当前模型
+    const strictMode = JSON.parse(
+      rewriteGatewayRequestBody(
+        JSON.stringify({ model: "anthropic/claude-opus-4-6" }),
+        "/v1/chat/completions",
+        state,
+        { followMagpieModel: "strict", lastSyncedModel: "deepseek/deepseek-v4" },
+      ),
+    );
+    expect(strictMode.model).toBe("openai/gpt-5.4");
   });
 });

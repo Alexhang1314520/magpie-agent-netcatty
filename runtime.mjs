@@ -1,9 +1,11 @@
 // Magpie Bun 插件运行时入口（由 package.json 的 main 指定）
 // 负责：
-// 1. 启动本地 Loopback 热切桥接服务（127.0.0.1:3428），让 Netcatty 在运行中免重启实时跟随 Magpie 模型与思考程度
-// 2. 监视 magpie-agent.json 变化与 Netcatty LevelDB 锁状态，在 Netcatty 未运行时自动同步 / 无损还原 LevelDB
+// 1. 启动本地 Loopback 热切桥接服务（127.0.0.1:3428），提供 /v1/models 完整模型发现与免重启实时模型/思考程度切换
+// 2. 毫秒级监听 Netcatty userDataDir（SingletonLock 释放瞬间）、agent.json 与 Magpie settings.json（effort 变更），
+//    在 Netcatty 退出瞬间自动将 Magpie Provider、当前模型与思考程度同步进 LevelDB，断开时无损还原
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -15,7 +17,11 @@ import {
   resolveNetcattyUserDataDir,
 } from "./platform.js";
 import { createNetcattyBridgeServer } from "./lib/bridge-server.mjs";
-import { readAgentStateFile, syncNetcattyLevelDb } from "./lib/netcatty-sync.mjs";
+import {
+  readAgentStateFile,
+  readMagpieAgentEffort,
+  syncNetcattyLevelDb,
+} from "./lib/netcatty-sync.mjs";
 
 // 检测本机是否已安装 Netcatty，并确保跨平台状态文件与 Skills 软链就绪
 function ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, configPath, bridgeSkillsPath) {
@@ -45,8 +51,17 @@ function ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, configPath,
   }
 }
 
+function resolveMagpieConfigDir(input) {
+  if (typeof input?.directory === "string" && input.directory.trim()) {
+    return input.directory.trim();
+  }
+  const xdg = process.env.XDG_CONFIG_HOME;
+  if (xdg && xdg.trim()) return path.join(xdg.trim(), "magpie");
+  return path.join(os.homedir(), ".config", "magpie");
+}
+
 const pluginDir = path.dirname(fileURLToPath(import.meta.url));
-let pluginVersion = "0.1.0";
+let pluginVersion = "0.1.3";
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8"));
   if (typeof pkg.version === "string" && pkg.version.trim()) {
@@ -63,9 +78,13 @@ function normalizePort(value) {
 
 function normalizeOptions(raw = {}) {
   const obj = raw && typeof raw === "object" ? raw : {};
+  const followMagpieModel =
+    obj.followMagpieModel === "strict"
+      ? "strict"
+      : obj.followMagpieModel !== false;
   return {
     bridgePort: normalizePort(obj.bridgePort),
-    followMagpieModel: obj.followMagpieModel !== false,
+    followMagpieModel,
     followMagpieEffort: obj.followMagpieEffort !== false,
     syncLevelDB: obj.syncLevelDB !== false,
     directGateway: obj.directGateway === true,
@@ -80,6 +99,7 @@ export default {
     const bridgeStateDir = resolveBridgeStateDir();
     const bridgeSkillsPath = resolveBridgeSkillsPath();
     const configPath = resolveAgentConfigPath();
+    const magpieConfigDir = resolveMagpieConfigDir(input);
 
     ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, configPath, bridgeSkillsPath);
 
@@ -105,9 +125,14 @@ export default {
     let bridgeHandle = null;
     let bridgeStarting = false;
     let lastBridgeError = "";
-    let lastSyncStatus = { status: "idle", updatedAt: null };
+    let lastSyncedModel = null;
+    let lastSyncStatus = { status: "idle", syncedModel: null, updatedAt: null };
     let lastSyncLogKey = "";
+    let syncInFlight = false;
+    let syncDebounceTimer = null;
     let stopped = false;
+
+    const readEffort = () => readMagpieAgentEffort(magpieConfigDir, "netcatty");
 
     const ensureBridge = async () => {
       if (stopped || bridgeStarting) return;
@@ -126,6 +151,7 @@ export default {
           port: desiredPort,
           getOptions: () => currentOptions,
           getSyncStatus: () => lastSyncStatus,
+          getEffort: readEffort,
           version: pluginVersion,
           log: (m) => log(m, "warn"),
         });
@@ -143,94 +169,145 @@ export default {
     };
 
     const runSync = () => {
-      if (stopped) return;
-      currentOptions = readOptions();
-      if (!currentOptions.syncLevelDB) {
-        lastSyncStatus = {
-          status: "disabled",
-          reason: "syncLevelDB option is false",
-          updatedAt: new Date().toISOString(),
-        };
-        return;
-      }
-
+      if (stopped || syncInFlight) return;
+      syncInFlight = true;
       try {
+        currentOptions = readOptions();
+        if (!currentOptions.syncLevelDB) {
+          lastSyncStatus = {
+            status: "disabled",
+            reason: "syncLevelDB option is false",
+            syncedModel: lastSyncedModel,
+            updatedAt: new Date().toISOString(),
+          };
+          return;
+        }
+
         const agentState = readAgentStateFile(configPath);
+        const effort = readEffort();
         const result = syncNetcattyLevelDb({
           userDataDir,
           agentState,
+          effort,
           bridgePort: currentOptions.bridgePort,
           directGateway: currentOptions.directGateway,
         });
-        lastSyncStatus = { ...result, updatedAt: new Date().toISOString() };
 
-        const logKey = `${result.status}:${result.model || ""}:${result.reason || ""}`;
+        if (result.status === "synced" || result.status === "noop") {
+          if (typeof result.model === "string" && result.model) {
+            lastSyncedModel = result.model;
+          }
+        } else if (result.status === "restored") {
+          lastSyncedModel = null;
+        }
+
+        lastSyncStatus = {
+          ...result,
+          syncedModel: lastSyncedModel,
+          updatedAt: new Date().toISOString(),
+        };
+
+        const logKey = `${result.status}:${result.model || ""}:${result.effort || ""}:${result.reason || ""}`;
         if (logKey !== lastSyncLogKey) {
           lastSyncLogKey = logKey;
           if (result.status === "synced") {
-            log(`synced Magpie provider into Netcatty LevelDB (model: ${result.model})`);
+            log(
+              `synced Magpie provider into Netcatty LevelDB (model: ${result.model}${result.effort ? `, effort: ${result.effort}` : ""})`,
+            );
           } else if (result.status === "restored") {
             log("restored original Netcatty AI settings after Magpie disconnect");
           } else if (result.status === "locked") {
             log(
-              `Netcatty LevelDB is locked (${result.reason}); hot-swap bridge remains active and LevelDB will sync once Netcatty closes`,
+              `Netcatty LevelDB is locked (${result.reason}); hot-swap bridge remains active and LevelDB will sync as soon as Netcatty exits`,
             );
           }
         }
       } catch (err) {
         const message = err?.message || String(err);
-        lastSyncStatus = { status: "error", error: message, updatedAt: new Date().toISOString() };
+        lastSyncStatus = {
+          status: "error",
+          error: message,
+          syncedModel: lastSyncedModel,
+          updatedAt: new Date().toISOString(),
+        };
         const logKey = `error:${message}`;
         if (logKey !== lastSyncLogKey) {
           lastSyncLogKey = logKey;
           log(`LevelDB sync error: ${message}`, "error");
         }
+      } finally {
+        syncInFlight = false;
       }
     };
 
-    // 监视 magpie-agent.json 所在目录，配置一变立即触发同步
-    let watcher = null;
-    const attachWatcher = () => {
-      if (watcher || stopped) return;
-      const watchDir = path.dirname(configPath);
-      const watchBase = path.basename(configPath);
-      if (!fs.existsSync(watchDir)) return;
+    const scheduleSync = (delayMs = 40) => {
+      if (stopped) return;
+      if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = setTimeout(() => {
+        syncDebounceTimer = null;
+        runSync();
+      }, delayMs);
+      syncDebounceTimer.unref?.();
+    };
+
+    // 同时监视三个目录，实现毫秒级响应：
+    // 1. ~/.config/magpie-netcatty（agent.json 变更）
+    // 2. Netcatty userDataDir（SingletonLock 释放瞬间立刻写入 LevelDB，赶在用户快速重开 Netcatty 之前完成！）
+    // 3. Magpie configDir（settings.json 中的 agentEfforts.netcatty 变更）
+    const watchers = new Map();
+    const attachDirWatcher = (key, dir, fileFilter, delayMs) => {
+      if (stopped || watchers.has(key) || !dir || !fs.existsSync(dir)) return;
       try {
-        watcher = fs.watch(watchDir, (_eventType, filename) => {
-          if (!filename || filename === watchBase) {
-            runSync();
+        const w = fs.watch(dir, (_eventType, filename) => {
+          if (!filename || !fileFilter || fileFilter(String(filename))) {
+            scheduleSync(delayMs);
           }
         });
-        watcher.on?.("error", () => {
+        w.on?.("error", () => {
           try {
-            watcher?.close();
+            w.close();
           } catch {}
-          watcher = null;
+          watchers.delete(key);
         });
-      } catch {
-        watcher = null;
-      }
+        watchers.set(key, w);
+      } catch {}
+    };
+
+    const attachAllWatchers = () => {
+      const configBase = path.basename(configPath);
+      attachDirWatcher("agent-config", path.dirname(configPath), (f) => f === configBase, 30);
+      attachDirWatcher(
+        "netcatty-lock",
+        userDataDir,
+        (f) => f === "SingletonLock" || f === "SingletonSocket" || f === "SingletonCookie",
+        50,
+      );
+      attachDirWatcher("magpie-settings", magpieConfigDir, (f) => f === "settings.json", 40);
     };
 
     await ensureBridge();
     runSync();
-    attachWatcher();
+    attachAllWatchers();
 
-    // 每 3 秒温和轮询：检测 Netcatty 退出释放 LevelDB 锁、端口重试或选项变更
+    // 1 秒轻量兜底轮询：防止个别文件系统漏事件，同时处理端口重试或选项变更
     const timer = setInterval(() => {
       currentOptions = readOptions();
       void ensureBridge();
-      attachWatcher();
+      attachAllWatchers();
       runSync();
-    }, 3000);
+    }, 1000);
     timer.unref?.();
 
     const cleanup = () => {
       stopped = true;
       clearInterval(timer);
-      try {
-        watcher?.close();
-      } catch {}
+      if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      for (const w of watchers.values()) {
+        try {
+          w.close();
+        } catch {}
+      }
+      watchers.clear();
       try {
         bridgeHandle?.server?.closeAllConnections?.();
         bridgeHandle?.server?.close?.();

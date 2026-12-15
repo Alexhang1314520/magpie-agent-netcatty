@@ -1,6 +1,6 @@
 {
   "name": "magpie-agent-netcatty",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Magpie agent plugin for Netcatty (Catty Agent) with model selection, reasoning effort control, hot-swapping, and Skills sync",
   "type": "module",
   "main": "./runtime.mjs",
