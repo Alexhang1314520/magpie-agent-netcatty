@@ -22,12 +22,13 @@
 
 在浏览器中打开：
 
-- https://usemagpie.ai/p/github/Alexhang1314520/magpie-agent-netcatty
+- npm：https://usemagpie.ai/p/magpie-agent-netcatty
+- GitHub：https://usemagpie.ai/p/github/Alexhang1314520/magpie-agent-netcatty
 
 ### 方式二：在 Magpie 应用中安装
 
-1. 打开 Magpie → **插件（Plugins）** → **发现（Discover）** → **非官方插件 · GitHub**，搜索 **Netcatty** 并安装；
-2. 或点击 **添加插件**，输入：
+1. 打开 Magpie → **插件（Plugins）** → **发现（Discover）**，搜索 **Netcatty** 并安装；
+2. 或点击 **添加插件**，输入 `magpie-agent-netcatty` 或：
    ```text
    github:Alexhang1314520/magpie-agent-netcatty
    ```
@@ -35,6 +36,10 @@
 ### 方式三：通过 Magpie CLI 安装
 
 ```bash
+# 从 npm 安装（推荐）
+magpie plugin add magpie-agent-netcatty
+
+# 或直接从 GitHub 安装
 magpie plugin add github:Alexhang1314520/magpie-agent-netcatty
 ```
 
@@ -133,3 +138,5 @@ npm run test:smoke
 ## License
 
 [MIT](./LICENSE)
+
+Netcatty 名称及 [icon.svg](./icon.svg) 图标归 [binaricat/Netcatty](https://github.com/binaricat/Netcatty) 项目所有。
