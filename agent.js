@@ -1,6 +1,5 @@
 // Magpie Agent 声明文件（运行于 Magpie 的 moejs 沙盒中，仅导入本地无 Node API 的模块）
 import {
-  DEFAULT_BRIDGE_PORT,
   resolveAgentConfigPath,
   resolveBridgeSkillsPath,
   resolveNetcattyUserDataDir,
@@ -31,7 +30,7 @@ export const agent = {
     skills: bridgeSkillsPath,
   },
   notice:
-    `首次接入时若 Netcatty 正在运行，退出并重开一次 Netcatty 即自动写入 Magpie Provider（或手动添加 Custom OpenAI：http://127.0.0.1:${DEFAULT_BRIDGE_PORT}/v1，Key：magpie-netcatty-bridge）。之后在 Magpie 切换模型或思考程度实时热生效，无需重启。`,
+    "配置变更后，完全退出（Cmd+Q）并重开一次 Netcatty，插件会自动把 Magpie 设为 Netcatty 的自定义供应商（直连 Magpie 网关），同步当前模型与思考程度；在 Netcatty 聊天框中也可直接下拉切换全部 Magpie 模型。",
 };
 
 function isPositiveInt(value) {

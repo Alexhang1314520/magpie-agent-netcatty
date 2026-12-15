@@ -73,6 +73,5 @@ export function resolveBackupFilePath(userDataDir = resolveNetcattyUserDataDir()
   return normalizeJoin(userDataDir, "magpie-netcatty-backup.json");
 }
 
-export const DEFAULT_BRIDGE_PORT = 3428;
 export const NETCATTY_ORIGIN = "app://netcatty";
 export const MAGPIE_PROVIDER_ID = "magpie";
