@@ -17,10 +17,21 @@ import {
 import { createNetcattyBridgeServer } from "./lib/bridge-server.mjs";
 import { readAgentStateFile, syncNetcattyLevelDb } from "./lib/netcatty-sync.mjs";
 
-// 确保跨平台桥接状态目录存在，并将 skills 入口自动链接到本机 Netcatty 真实的 Skills 目录
-function ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, bridgeSkillsPath) {
+// 检测本机是否已安装 Netcatty，并确保跨平台状态文件与 Skills 软链就绪
+function ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, configPath, bridgeSkillsPath) {
   try {
+    const netcattyInstalled =
+      fs.existsSync(userDataDir) ||
+      (process.platform === "darwin" && fs.existsSync("/Applications/Netcatty.app"));
+
+    if (!netcattyInstalled) return;
+
     fs.mkdirSync(bridgeStateDir, { recursive: true });
+    // 初始化空配置文件，确保 Linux / Windows 上 Magpie 也能稳定检测到 Netcatty 并显示在 Agent 页
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, "{}\n", "utf8");
+    }
+
     if (fs.existsSync(userDataDir)) {
       const realSkillsDir = resolveNetcattySkillsDir(userDataDir);
       fs.mkdirSync(realSkillsDir, { recursive: true });
@@ -30,7 +41,7 @@ function ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, bridgeSkill
       }
     }
   } catch {
-    // 软链失败不影响核心代理与 LevelDB 同步
+    // 初始化辅助文件失败不影响核心代理与 LevelDB 同步
   }
 }
 
@@ -70,7 +81,7 @@ export default {
     const bridgeSkillsPath = resolveBridgeSkillsPath();
     const configPath = resolveAgentConfigPath();
 
-    ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, bridgeSkillsPath);
+    ensureBridgeStateAndSkillsLink(userDataDir, bridgeStateDir, configPath, bridgeSkillsPath);
 
     const log = (msg, level = "info") => {
       try {

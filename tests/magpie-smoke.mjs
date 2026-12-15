@@ -20,8 +20,9 @@ try {
   const bridgeStateDir = path.join(fakeHome, ".config", "magpie-netcatty");
   const fakeConfigPath = path.join(bridgeStateDir, "agent.json");
   const fakeNetcattyDir = path.join(fakeHome, "Library", "Application Support", "netcatty");
-  await fs.mkdir(bridgeStateDir, { recursive: true });
+  // 严格模拟真实环境：仅存在 Netcatty 数据目录，不预先创建 ~/.config/magpie-netcatty 或 agent.json
   await fs.mkdir(path.join(fakeNetcattyDir, "Skills"), { recursive: true });
+  await fs.writeFile(path.join(fakeNetcattyDir, "Preferences"), "{}\n", "utf8");
 
   const env = {
     ...process.env,
@@ -50,10 +51,12 @@ try {
     "models=alpha,beta",
   );
 
-  // 2. 验证 netcatty agent 在 magpie agents 中被正确识别，且同时支持 model 与 effort 字段
+  // 2. 验证 netcatty agent 在 magpie agents 中被直接检测为已安装（非 not detected），且同时支持 model 与 effort 字段
   const agentsOut = await run("agents");
-  assert.match(agentsOut, /Netcatty/);
-  assert.match(agentsOut, /effort/);
+  const netcattyLine = agentsOut.split("\n").find((line) => /\bNetcatty\b/.test(line)) || "";
+  assert.ok(netcattyLine, "Expected Netcatty line in `magpie agents`");
+  assert.doesNotMatch(netcattyLine, /not detected/i);
+  assert.match(netcattyLine, /effort/);
 
   const helpOut = await run("netcatty", "--help");
   assert.match(helpOut, /Netcatty/);
