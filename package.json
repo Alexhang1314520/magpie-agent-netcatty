@@ -1,6 +1,6 @@
 {
   "name": "magpie-agent-netcatty",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Magpie agent plugin for Netcatty (Catty Agent) — directly configures Magpie as a custom provider with model selection, reasoning effort sync, and Skills sync",
   "type": "module",
   "main": "./runtime.mjs",

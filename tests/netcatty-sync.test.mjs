@@ -164,6 +164,78 @@ describe("Netcatty LevelDB direct-gateway sync & restoration", () => {
     }
   });
 
+  test("preserves Chromium 0x01 Latin-1 non-ASCII provider names (e.g. Café · 50×) across connect and disconnect", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nc-latin1-sync-"));
+    try {
+      const dbDir = path.join(tmp, "Local Storage", "leveldb");
+      const existingProviders = [
+        {
+          id: "cafe-provider",
+          providerId: "custom",
+          name: "Café · 50×",
+          apiKey: "enc:v1:opaque",
+          defaultModel: "gpt-4o",
+          enabled: true,
+        },
+      ];
+      // 按 Chromium 实际行为，用 0x01 + Latin-1 字节存入 LevelDB
+      const rawLatin1Providers = Buffer.concat([
+        Buffer.from([0x01]),
+        Buffer.from(JSON.stringify(existingProviders), "latin1"),
+      ]);
+
+      createSyntheticLevelDb(dbDir, [
+        {
+          type: "put",
+          key: encodeChromiumLocalStorageKey(NETCATTY_ORIGIN, STORAGE_KEYS.PROVIDERS),
+          value: rawLatin1Providers,
+        },
+        {
+          type: "put",
+          key: encodeChromiumLocalStorageKey(NETCATTY_ORIGIN, STORAGE_KEYS.ACTIVE_PROVIDER),
+          value: encodeChromiumLocalStorageValue("cafe-provider"),
+        },
+      ]);
+
+      const connectRes = syncNetcattyLevelDb({
+        userDataDir: tmp,
+        agentState: {
+          enabled: true,
+          model: "openai/gpt-5.4",
+          gatewayV1: "http://127.0.0.1:3425/v1",
+          gatewayUrl: "http://127.0.0.1:3425",
+          apiKey: "magpie-netcatty-key",
+        },
+        skipLockCheck: true,
+      });
+      expect(connectRes.status).toBe("synced");
+
+      const afterConnect = JSON.parse(
+        extractOriginLocalStorage(readLevelDbSnapshot(dbDir), NETCATTY_ORIGIN).get(
+          STORAGE_KEYS.PROVIDERS,
+        ),
+      );
+      expect(afterConnect.find((p) => p.id === "cafe-provider")?.name).toBe("Café · 50×");
+
+      const disconnectRes = syncNetcattyLevelDb({
+        userDataDir: tmp,
+        agentState: null,
+        skipLockCheck: true,
+      });
+      expect(disconnectRes.status).toBe("restored");
+
+      const afterDisconnect = JSON.parse(
+        extractOriginLocalStorage(readLevelDbSnapshot(dbDir), NETCATTY_ORIGIN).get(
+          STORAGE_KEYS.PROVIDERS,
+        ),
+      );
+      expect(afterDisconnect).toEqual(existingProviders);
+      expect(afterDisconnect[0].name).toBe("Café · 50×");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("readMagpieAgentEffort reads agentEfforts.netcatty from Magpie settings.json", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nc-effort-test-"));
     try {
